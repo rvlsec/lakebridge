@@ -13,10 +13,32 @@ from databricks.labs.lakebridge.connections.credential_manager import (
     create_credential_manager,
 )
 from databricks.labs.lakebridge.connections.database_manager import DatabaseManager
+from databricks.labs.lakebridge.connections.mssql_auth import AUTH_CHOICES
 from databricks.labs.lakebridge.connections.env_getter import EnvGetter
 from databricks.labs.lakebridge.assessments import CONNECTOR_REQUIRED
 
 logger = logging.getLogger(__name__)
+
+
+def _prompt_mssql_auth_credentials(prompts: Prompts, auth_type: str) -> dict[str, str]:
+    """Prompt for the credential fields required by the chosen MSSQL auth strategy.
+
+    Returns a partial config dict to merge into the source's credential section.
+    Field names match what `MSSQLConnector` / `synapse_connection_helpers` consume.
+    """
+    if auth_type in {"SqlPassword", "ActiveDirectoryPassword"}:
+        return {
+            "user": prompts.question("Enter the username"),
+            "password": prompts.password("Enter the password"),
+        }
+    if auth_type == "ActiveDirectoryServicePrincipal":
+        logger.info(
+            "ActiveDirectoryServicePrincipal selected. "
+            "Ensure AZURE_CLIENT_ID and AZURE_CLIENT_SECRET are set as environment variables "
+            "before running the profiler."
+        )
+        return {}
+    return {}
 
 
 def _save_to_disk(credential: dict, cred_file: Path) -> None:
@@ -121,23 +143,28 @@ class ConfigureSqlServerAssessment(AssessmentConfigurator):
         secret_vault_type = str(self.prompts.choice("Enter secret vault type (local | env)", ["local", "env"])).lower()
         secret_vault_name = None
 
+        auth_choices = [cls.__name__ for cls in AUTH_CHOICES]
+        auth_type = self.prompts.choice("Select authentication method", auth_choices, sort=False)
+        auth_credentials = _prompt_mssql_auth_credentials(self.prompts, auth_type)
+
+        credential_section: dict = {
+            "auth_type": auth_type,
+            **auth_credentials,
+            "fetch_size": self.prompts.question("Enter fetch size", default="1000"),
+            "login_timeout": self.prompts.question("Enter login timeout (seconds)", default="30"),
+            "server": self.prompts.question("Enter the fully-qualified server name"),
+            "port": int(self.prompts.question("Enter the port details", valid_number=True)),
+            "database": self.prompts.question("Enter the database name"),
+            "tz_info": self.prompts.question("Enter timezone (e.g. America/New_York)", default="UTC"),
+            "driver": self.prompts.question(
+                "Enter the ODBC driver installed locally", default="ODBC Driver 18 for SQL Server"
+            ),
+        }
+
         credential = {
             "secret_vault_type": secret_vault_type,
             "secret_vault_name": secret_vault_name,
-            source: {
-                "auth_type": "sql_authentication",
-                "fetch_size": self.prompts.question("Enter fetch size", default="1000"),
-                "login_timeout": self.prompts.question("Enter login timeout (seconds)", default="30"),
-                "server": self.prompts.question("Enter the fully-qualified server name"),
-                "port": int(self.prompts.question("Enter the port details", valid_number=True)),
-                "database": self.prompts.question("Enter the database name"),
-                "user": self.prompts.question("Enter the SQL username"),
-                "password": self.prompts.password("Enter the SQL password"),
-                "tz_info": self.prompts.question("Enter timezone (e.g. America/New_York)", default="UTC"),
-                "driver": self.prompts.question(
-                    "Enter the ODBC driver installed locally", default="ODBC Driver 18 for SQL Server"
-                ),
-            },
+            source: credential_section,
         }
 
         _save_to_disk(credential, cred_file)
@@ -159,36 +186,27 @@ class ConfigureSynapseAssessment(AssessmentConfigurator):
         secret_vault_type = str(self.prompts.choice("Enter secret vault type (local | env)", ["local", "env"])).lower()
         secret_vault_name = None
 
+        # Authentication
+        auth_choices = [cls.__name__ for cls in AUTH_CHOICES]
+        auth_type = self.prompts.choice("Select authentication method", auth_choices, sort=False)
+        auth_credentials = _prompt_mssql_auth_credentials(self.prompts, auth_type)
+
         # Synapse Workspace Settings
         logger.info("Please provide Synapse Workspace settings:")
         workspace_name = self.prompts.question("Enter Synapse workspace name")
-        synapse_workspace = {
+        synapse_workspace: dict = {
             "name": workspace_name,
             "dedicated_sql_endpoint": f"{workspace_name}.sql.azuresynapse.net",
             "serverless_sql_endpoint": f"{workspace_name}-ondemand.sql.azuresynapse.net",
-            "sql_user": self.prompts.question("Enter SQL user"),
-            "sql_password": self.prompts.password("Enter SQL password"),
+            "development_endpoint": self.prompts.question("Enter development endpoint"),
+            "auth_type": auth_type,
+            **auth_credentials,
+            "fetch_size": self.prompts.question("Enter fetch size", default="1000"),
+            "login_timeout": self.prompts.question("Enter login timeout (seconds)", default="30"),
             "tz_info": self.prompts.question("Enter timezone (e.g. America/New_York)", default="UTC"),
             "driver": self.prompts.question(
                 "Enter the ODBC driver installed locally", default="ODBC Driver 18 for SQL Server"
             ),
-        }
-
-        # Azure API Access Settings
-        logger.info("Please provide Azure access settings:")
-        # Users use az cli to login to their Azure account and we just need the endpoint
-        azure_api_access = {"development_endpoint": self.prompts.question("Enter development endpoint")}
-
-        # JDBC Settings
-        logger.info("Please select JDBC authentication type:")
-        auth_type = self.prompts.choice(
-            "Select authentication type", ["sql_authentication", "ad_passwd_authentication", "spn_authentication"]
-        )
-
-        synapse_jdbc = {
-            "auth_type": auth_type,
-            "fetch_size": self.prompts.question("Enter fetch size", default="1000"),
-            "login_timeout": self.prompts.question("Enter login timeout (seconds)", default="30"),
         }
 
         # Profiler Settings
@@ -206,8 +224,6 @@ class ConfigureSynapseAssessment(AssessmentConfigurator):
             "secret_vault_name": secret_vault_name,
             source: {
                 "workspace": synapse_workspace,
-                "azure_api_access": azure_api_access,
-                "jdbc": synapse_jdbc,
                 "profiler": synapse_profiler,
             },
         }

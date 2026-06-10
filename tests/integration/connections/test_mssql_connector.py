@@ -1,4 +1,5 @@
-from databricks.labs.lakebridge.connections.database_manager import MSSQLConnector
+from databricks.labs.blueprint.installation import JsonObject
+from databricks.labs.lakebridge.connections.database_manager import DatabaseManager, MSSQLConnector
 
 
 def test_mssql_connector_connection(sandbox_sqlserver):
@@ -14,3 +15,8 @@ def test_mssql_connector_execute_query(sandbox_sqlserver):
 
 def test_connection_test(sandbox_sqlserver):
     assert sandbox_sqlserver.check_connection()
+
+
+def test_spn_authentication_connection(sandbox_spn_sqlserver_config: JsonObject) -> None:
+    dbm = DatabaseManager("mssql", sandbox_spn_sqlserver_config)
+    assert dbm.check_connection()

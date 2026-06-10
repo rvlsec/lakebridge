@@ -17,6 +17,7 @@ from sqlalchemy.orm.session import Session
 import redshift_connector  # type: ignore[import-untyped]
 
 from databricks.labs.blueprint.installation import JsonObject
+from databricks.labs.lakebridge.connections.mssql_auth import resolve_mssql_credentials
 from databricks.labs.lakebridge.connections.snowflake_utils import (
     parse_snowflake_account,
     is_valid_snowflake_account,
@@ -125,37 +126,31 @@ class SnowflakeConnector(_BaseConnector):
 
 class MSSQLConnector(_BaseConnector):
     def _connect(self) -> Engine:
-        auth_type = self.config.get('auth_type', 'sql_authentication')
         db_value = self.config.get('database')
         db_name = str(db_value) if db_value else None
 
+        resolved = resolve_mssql_credentials(self.config)
+
         query_params: dict[str, str] = {
             "driver": str(self.config['driver']),
-            "loginTimeout": "30",
+            "loginTimeout": str(self.config.get("login_timeout", "30")),
+            "authentication": resolved.authentication_param,
         }
 
-        if auth_type == "ad_passwd_authentication":
-            query_params = {
-                **query_params,
-                "authentication": "ActiveDirectoryPassword",
-            }
-        elif auth_type == "spn_authentication":
-            raise NotImplementedError("SPN Authentication not implemented yet")
-        elif auth_type == "sql_authentication":
-            pass
-        else:
-            raise ConnectionError(f"Invalid MSSQL auth_type: {auth_type}")
+        url_kwargs: dict[str, Any] = {
+            "drivername": "mssql+pyodbc",
+            "host": str(self.config['server']),
+            "port": int(str(self.config.get('port', '1433'))),
+            "database": db_name,
+            "query": query_params,
+        }
+        if resolved.username is not None:
+            url_kwargs["username"] = resolved.username
+        if resolved.password is not None:
+            url_kwargs["password"] = resolved.password
 
-        connection_string = URL.create(
-            drivername="mssql+pyodbc",
-            username=str(self.config['user']),
-            password=str(self.config['password']),
-            host=str(self.config['server']),
-            port=int(str(self.config.get('port', '1433'))),
-            database=db_name,
-            query=query_params,
-        )
-        return create_engine(connection_string)
+        connection_string = URL.create(**url_kwargs)
+        return create_engine(connection_string, **resolved.engine_kwargs)
 
 
 class OracleConnector(_BaseConnector):
