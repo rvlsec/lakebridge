@@ -5,6 +5,7 @@ PRODUCT_PATH_PREFIX = Path.home() / ".databricks" / "labs" / PRODUCT_NAME / "lib
 
 PLATFORM_TO_SOURCE_TECHNOLOGY_CFG = {
     "synapse": "src/databricks/labs/lakebridge/resources/assessments/synapse/pipeline_config.yml",
+    "teradata": "src/databricks/labs/lakebridge/resources/assessments/teradata/pipeline_config.yml",
     "snowflake": "src/databricks/labs/lakebridge/resources/assessments/snowflake/pipeline_config.yml",
     "oracle": "src/databricks/labs/lakebridge/resources/assessments/oracle/pipeline_config.yml",
     "mssql": "src/databricks/labs/lakebridge/resources/assessments/mssql/pipeline_config.yml",
@@ -21,6 +22,7 @@ PROFILER_SOURCE_SYSTEM = sorted(PLATFORM_TO_SOURCE_TECHNOLOGY_CFG.keys())
 CONNECTOR_REQUIRED = {
     "synapse": False,
     "mssql": True,
+    "teradata": True,
     "snowflake": True,
     "legacy_synapse": True,
     "oracle": True,

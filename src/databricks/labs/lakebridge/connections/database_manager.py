@@ -35,11 +35,30 @@ class FetchResult:
     columns: Set[str]
     rows: Sequence[Sequence[Any]]
 
+    @staticmethod
+    def _normalize_text(value: Any) -> Any:
+        """
+        Normalize textual values to UTF-8-safe strings.
+
+        - bytes are decoded as UTF-8 with replacement
+        - str values are re-encoded/decoded with replacement to guard against malformed surrogates
+        - non-text values are returned as-is
+        """
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="replace")
+        if isinstance(value, str):
+            return value.encode("utf-8", errors="replace").decode("utf-8")
+        return value
+
     def to_df(self) -> pd.DataFrame:
         """Create a pandas dataframe based on these results."""
         # Row emulates a named tuple, which Pandas understands natively. So the columns are safely inferred unless
         # we have an empty result-set.
-        return pd.DataFrame(data=self.rows) if self.rows else pd.DataFrame(columns=list(self.columns))
+        frame = pd.DataFrame(data=self.rows) if self.rows else pd.DataFrame(columns=list(self.columns))
+        for column in frame.columns:
+            if frame[column].dtype == "object":
+                frame[column] = frame[column].map(self._normalize_text)
+        return frame
 
 
 class DatabaseConnector(contextlib.AbstractContextManager):
@@ -161,6 +180,22 @@ class MSSQLConnector(_BaseConnector):
         return create_engine(connection_string)
 
 
+class TeradataConnector(_BaseConnector):
+    def _connect(self) -> Engine:
+        query_params: dict[str, str] = {}
+        if self.config.get("database"):
+            query_params["database"] = str(self.config["database"])
+
+        connection_string = URL.create(
+            drivername="teradatasql",
+            username=str(self.config['user']),
+            password=str(self.config['password']),
+            host=str(self.config['host']),
+            query=query_params,
+        )
+        return create_engine(connection_string)
+
+
 class OracleConnector(_BaseConnector):
     def _connect(self) -> Engine:
         connection_string = URL.create(
@@ -249,6 +284,7 @@ def _create_connector(db_type: str, config: JsonObject) -> DatabaseConnector:
         "legacy_synapse": MSSQLConnector,
         "redshift": RedshiftConnector,
         "oracle": OracleConnector,
+        "teradata": TeradataConnector,
     }
 
     connector_class = connectors.get(db_type.lower())
@@ -283,6 +319,20 @@ class DatabaseManager:
         except OperationalError as e:
             logger.exception(f"Error connecting to the database: {e}")
             raise ConnectionError(f"Error connecting to the database check credentials: {e}") from e
+
+    def probe(self, query: str) -> bool:
+        """Run a lightweight probe query, returning ``False`` when it fails instead of raising.
+
+        Unlike :meth:`fetch`, a failure here is treated as an expected, handled outcome
+        (e.g. a capability or relation-existence check), so it is logged at debug level
+        without an alarming stack trace.
+        """
+        try:
+            self.connector.fetch(query)
+            return True
+        except OperationalError as e:
+            logger.debug(f"Probe query failed: {e}")
+            return False
 
     def check_connection(self) -> bool:
         return self.connector.health_check()
